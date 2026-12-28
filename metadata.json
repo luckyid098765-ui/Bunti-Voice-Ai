@@ -1,0 +1,6 @@
+{
+  "name": "Bunty AI Voice",
+  "description": "Hindi & English AI Voice Studio featuring Bunty cartoon-style Text to Speech and Speech to Text transcription.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
