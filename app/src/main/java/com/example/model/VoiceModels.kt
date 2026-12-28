@@ -46,7 +46,19 @@ enum class VoicePreset(
     val defaultRate: Float,
     val genderPreference: VoiceGenderPreference,
     val badgeText: String,
+    val usesExpressiveModulation: Boolean = false,
 ) {
+    BUNTY_ORIGINAL(
+        id = "bunty_original",
+        title = "Bunty Original Hindi Voice",
+        buttonLabel = "BUNTY ORIGINAL",
+        subtitle = "Natural Indian male • Expressive storytelling",
+        defaultPitch = 1.07f,
+        defaultRate = 1.03f,
+        genderPreference = VoiceGenderPreference.MALE,
+        badgeText = "SIGNATURE",
+        usesExpressiveModulation = true,
+    ),
     HORROR(
         id = "horror",
         title = "Bunty Horror Voice",
@@ -56,6 +68,7 @@ enum class VoicePreset(
         defaultRate = 0.80f,
         genderPreference = VoiceGenderPreference.FEMALE,
         badgeText = "SUSPENSE",
+        usesExpressiveModulation = true,
     ),
     FUNNY(
         id = "funny",
@@ -66,6 +79,7 @@ enum class VoicePreset(
         defaultRate = 1.12f,
         genderPreference = VoiceGenderPreference.MALE,
         badgeText = "CARTOON",
+        usesExpressiveModulation = true,
     ),
     NORMAL(
         id = "normal",
@@ -76,9 +90,15 @@ enum class VoicePreset(
         defaultRate = 1.00f,
         genderPreference = VoiceGenderPreference.MALE,
         badgeText = "NATURAL",
+        usesExpressiveModulation = false,
     );
 
     fun previewScript(language: SpeechLanguage): String = when (this) {
+        BUNTY_ORIGINAL -> when (language) {
+            SpeechLanguage.HINDI -> "नमस्ते दोस्तों! मैं हूँ बंटी! आज की इस दमदार कहानी में कुछ ऐसा होने वाला है... जिसे सुनकर आप चौंक जाएँगे! क्या आप तैयार हैं? तो चलिए, शुरू करते हैं!"
+            SpeechLanguage.ENGLISH -> "Hey friends! I am Bunty! Today's story takes a wild turn... you won't believe what happens next! Ready for the adventure? Let's jump right in!"
+            SpeechLanguage.BENGALI -> "নমস্কার বন্ধুরা! আমি বন্টি! আজকের এই দারুণ গল্পে এমন কিছু ঘটতে চলেছে... যা শুনে সবাই অবাক হয়ে যাবে! তোমরা তৈরি তো? তাহলে চলো শুরু করি!"
+        }
         HORROR -> when (language) {
             SpeechLanguage.HINDI -> "अँधेरी रात थी... और उस पुराने कमरे के बाहर किसी के क़दमों की आवाज़ आई।"
             SpeechLanguage.ENGLISH -> "It was a dark, silent night... and footsteps slowly stopped right outside the door."
@@ -133,6 +153,8 @@ data class GeneratedAudio(
     val sampleRate: Int,
     val language: SpeechLanguage,
     val preset: VoicePreset,
+    val lockedVoiceLabel: String,
+    val chunkCount: Int,
     val waveformPeaks: List<Float>,
     val previewText: String,
 )

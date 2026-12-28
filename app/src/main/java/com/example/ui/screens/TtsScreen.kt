@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Pause
@@ -372,6 +373,7 @@ fun TtsScreen(
                         VoiceStyleCard(
                             preset = preset,
                             selected = preset == state.selectedPreset,
+                            isLocked = preset == state.selectedPreset && state.isVoiceIdentityLocked,
                             isPreviewing = state.previewingPreset == preset,
                             isPreviewLoading = state.previewingPreset == preset && state.isPreviewLoading,
                             onSelect = { viewModel.selectPreset(preset) },
@@ -620,7 +622,7 @@ fun TtsScreen(
                 // Primary Generate Voice Button
                 RgbGradientButton(
                     text = if (state.isGenerating) {
-                        stringResource(R.string.tts_generating)
+                        state.generationStatusLabel.ifBlank { stringResource(R.string.tts_generating) }
                     } else {
                         "Generate ${state.selectedPreset.title}"
                     },
@@ -645,6 +647,35 @@ fun TtsScreen(
                     },
                     testTag = "tts_generate_button",
                 )
+
+                AnimatedVisibility(visible = state.isGenerating) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = state.generationStatusLabel.ifBlank { "Generating smooth audio…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ElectricCyan,
+                            )
+                            Text(
+                                text = "${(state.generationProgress * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { state.generationProgress.coerceIn(0f, 1f) },
+                            color = ElectricCyan,
+                            trackColor = StudioBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    }
+                }
 
                 // Error & Info Banners
                 state.errorMessage?.let { error ->
@@ -704,7 +735,7 @@ fun TtsScreen(
                                         color = TextPrimary,
                                     )
                                     Text(
-                                        text = "Verified • ${FileExportManager.formatFileSize(audio.sizeBytes)} • ${audio.sampleRate / 1000} kHz",
+                                        text = "Verified • ${audio.chunkCount} ${if (audio.chunkCount == 1) "part" else "parts"} mastered • ${FileExportManager.formatFileSize(audio.sizeBytes)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = NeonMint,
                                     )
@@ -951,6 +982,7 @@ fun TtsScreen(
 private fun VoiceStyleCard(
     preset: VoicePreset,
     selected: Boolean,
+    isLocked: Boolean,
     isPreviewing: Boolean,
     isPreviewLoading: Boolean,
     onSelect: () -> Unit,
@@ -959,6 +991,11 @@ private fun VoiceStyleCard(
     val accent: Color
     val accentBg: Color
     val icon = when (preset) {
+        VoicePreset.BUNTY_ORIGINAL -> {
+            accent = AmberPulse
+            accentBg = VioletMuted
+            Icons.Rounded.AutoAwesome
+        }
         VoicePreset.HORROR -> {
             accent = HotMagenta
             accentBg = MagentaMuted
@@ -979,10 +1016,10 @@ private fun VoiceStyleCard(
     Surface(
         onClick = onSelect,
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) accentBg.copy(alpha = 0.72f) else StudioCard,
+        color = if (selected) accentBg.copy(alpha = 0.78f) else StudioCard,
         border = BorderStroke(
             width = if (selected) 1.8.dp else 1.dp,
-            color = if (selected) accent else StudioBorder,
+            color = if (selected) accent else if (preset == VoicePreset.BUNTY_ORIGINAL) accent.copy(alpha = 0.4f) else StudioBorder,
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -998,12 +1035,12 @@ private fun VoiceStyleCard(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = if (selected) accent.copy(alpha = 0.22f) else DeepSlate,
-                border = BorderStroke(1.dp, accent.copy(alpha = if (selected) 0.8f else 0.35f)),
+                border = BorderStroke(1.dp, accent.copy(alpha = if (selected) 0.85f else 0.35f)),
                 modifier = Modifier.size(48.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (preset == VoicePreset.FUNNY) Icons.Rounded.AutoAwesome else icon,
+                        imageVector = icon,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(24.dp),
@@ -1017,7 +1054,7 @@ private fun VoiceStyleCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = preset.buttonLabel,
@@ -1030,6 +1067,14 @@ private fun VoiceStyleCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = TextTertiary,
                     )
+                    if (isLocked) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Voice identity locked",
+                            tint = NeonMint,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
                 Text(
                     text = preset.title,

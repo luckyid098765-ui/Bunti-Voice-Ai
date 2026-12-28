@@ -181,8 +181,8 @@ fun HomeScreen(
                         ) {
                             MainToolCard(
                                 title = stringResource(R.string.home_tts_title),
-                                subtitle = "3 AI Voices • Hindi, English & Bengali • MP3",
-                                metaBadge = "HORROR • FUNNY • NORMAL",
+                                subtitle = "Bunty Original • Horror • Funny • Normal • MP3",
+                                metaBadge = "BUNTY ORIGINAL HINDI VOICE",
                                 actionLabel = "Open TTS Studio",
                                 icon = Icons.Rounded.RecordVoiceOver,
                                 artworkRes = R.drawable.img_bunty_tts_card_1798448294056,
@@ -217,8 +217,8 @@ fun HomeScreen(
                         ) {
                             MainToolCard(
                                 title = stringResource(R.string.home_tts_title),
-                                subtitle = "3 AI Voices • Hindi, English & Bengali • MP3",
-                                metaBadge = "HORROR • FUNNY • NORMAL",
+                                subtitle = "Bunty Original • Horror • Funny • Normal • MP3",
+                                metaBadge = "BUNTY ORIGINAL HINDI VOICE",
                                 actionLabel = "Open TTS Studio",
                                 icon = Icons.Rounded.RecordVoiceOver,
                                 artworkRes = R.drawable.img_bunty_tts_card_1798448294056,

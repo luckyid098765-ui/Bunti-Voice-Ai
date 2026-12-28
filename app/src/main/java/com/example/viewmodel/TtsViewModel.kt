@@ -17,6 +17,10 @@ import com.example.model.VoicePreset
 import com.example.util.ConnectivityHelper
 import com.example.util.FileExportManager
 import com.example.util.LanguageDetector
+import com.example.util.SpeechScriptProcessor
+import com.example.util.VoiceIdentityStore
+import com.example.util.WavChunkPart
+import com.example.util.WavStitcher
 import com.example.util.WaveformSampler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,16 +40,19 @@ data class TtsUiState(
     val selectedLanguage: SpeechLanguage = SpeechLanguage.HINDI,
     val autoDetectLanguage: Boolean = true,
     val detectedLanguage: SpeechLanguage? = null,
-    val selectedPreset: VoicePreset = VoicePreset.FUNNY,
+    val selectedPreset: VoicePreset = VoicePreset.BUNTY_ORIGINAL,
     val availableVoices: List<EngineVoiceInfo> = emptyList(),
     val selectedVoiceName: String? = null,
-    val pitch: Float = VoicePreset.FUNNY.defaultPitch,
-    val speechRate: Float = VoicePreset.FUNNY.defaultRate,
+    val isVoiceIdentityLocked: Boolean = false,
+    val pitch: Float = VoicePreset.BUNTY_ORIGINAL.defaultPitch,
+    val speechRate: Float = VoicePreset.BUNTY_ORIGINAL.defaultRate,
     val exportFormat: AudioExportFormat = AudioExportFormat.MP3,
     val initStatus: TtsInitStatus = TtsInitStatus.Initializing,
     val languageAvailability: LanguageAvailability = LanguageAvailability.ReadyOffline,
     val isOnline: Boolean = true,
     val isGenerating: Boolean = false,
+    val generationProgress: Float = 0f,
+    val generationStatusLabel: String = "",
     val previewingPreset: VoicePreset? = null,
     val isPreviewLoading: Boolean = false,
     val isExporting: Boolean = false,
@@ -61,6 +68,7 @@ data class TtsUiState(
 
 class TtsViewModel(application: Application) : AndroidViewModel(application) {
     private val ttsEngine = FreeTtsEngine(application.applicationContext)
+    private val identityStore = VoiceIdentityStore(application.applicationContext)
     private var mediaPlayer: MediaPlayer? = null
     private var previewPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
@@ -96,13 +104,22 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val availability = ttsEngine.getLanguageAvailability(state.selectedLanguage)
         val voices = ttsEngine.getVoiceInfosForLanguage(state.selectedLanguage, state.selectedPreset)
-        val bestVoice = voices.firstOrNull { it.name == state.selectedVoiceName }?.name
-            ?: voices.firstOrNull()?.name
+
+        // Strictly respect previously locked voice identity if still installed on device
+        val lockedSaved = identityStore.getLockedVoiceName(state.selectedPreset, state.selectedLanguage)
+        val matchedLocked = lockedSaved?.takeIf { saved -> voices.any { it.name == saved } }
+        val resolvedVoice = matchedLocked ?: voices.firstOrNull()?.name
+
+        if (resolvedVoice != null && matchedLocked == null) {
+            identityStore.lockVoiceName(state.selectedPreset, state.selectedLanguage, resolvedVoice)
+        }
+
         _uiState.update {
             it.copy(
                 languageAvailability = availability,
                 availableVoices = voices,
-                selectedVoiceName = bestVoice,
+                selectedVoiceName = resolvedVoice,
+                isVoiceIdentityLocked = resolvedVoice != null,
                 isOnline = ConnectivityHelper.isOnline(getApplication()),
             )
         }
@@ -183,15 +200,17 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectPreset(preset: VoicePreset) {
-        val bestVoice = if (_uiState.value.initStatus is TtsInitStatus.Ready) {
-            ttsEngine.selectBestVoiceName(_uiState.value.selectedLanguage, preset)
-        } else {
-            null
-        }
+        val language = _uiState.value.selectedLanguage
         val voices = if (_uiState.value.initStatus is TtsInitStatus.Ready) {
-            ttsEngine.getVoiceInfosForLanguage(_uiState.value.selectedLanguage, preset)
+            ttsEngine.getVoiceInfosForLanguage(language, preset)
         } else {
             emptyList()
+        }
+        val lockedSaved = identityStore.getLockedVoiceName(preset, language)
+        val matchedLocked = lockedSaved?.takeIf { saved -> voices.any { it.name == saved } }
+        val resolved = matchedLocked ?: voices.firstOrNull()?.name
+        if (resolved != null && matchedLocked == null) {
+            identityStore.lockVoiceName(preset, language, resolved)
         }
         _uiState.update {
             it.copy(
@@ -199,7 +218,8 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                 pitch = preset.defaultPitch,
                 speechRate = preset.defaultRate,
                 availableVoices = voices,
-                selectedVoiceName = bestVoice ?: it.selectedVoiceName,
+                selectedVoiceName = resolved,
+                isVoiceIdentityLocked = resolved != null,
                 savedExport = null,
                 infoMessage = null,
             )
@@ -207,7 +227,25 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectVoice(voiceName: String) {
-        _uiState.update { it.copy(selectedVoiceName = voiceName, savedExport = null) }
+        val current = _uiState.value
+        identityStore.lockVoiceName(current.selectedPreset, current.selectedLanguage, voiceName)
+        _uiState.update {
+            it.copy(
+                selectedVoiceName = voiceName,
+                isVoiceIdentityLocked = true,
+                savedExport = null,
+                infoMessage = "Locked this voice identity for ${current.selectedPreset.title}.",
+            )
+        }
+    }
+
+    fun resetLockedVoiceIdentity() {
+        val current = _uiState.value
+        identityStore.clearLockedVoice(current.selectedPreset, current.selectedLanguage)
+        refreshLanguageAndVoices()
+        _uiState.update {
+            it.copy(infoMessage = "Voice identity refreshed to best match for ${current.selectedPreset.title}.")
+        }
     }
 
     fun onPitchChanged(pitch: Float) {
@@ -227,8 +265,8 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Synthesizes and plays a short real voice preview for the tapped voice style
-     * without overwriting the user's main generated script audio.
+     * Expressively previews any voice style using the exact same locked voice
+     * identity and prosody chunking pipeline as full generation.
      */
     fun previewVoice(preset: VoicePreset) {
         val current = _uiState.value
@@ -251,6 +289,7 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                     infoMessage = null,
                 )
             }
+            val tempChunks = mutableListOf<File>()
             try {
                 if (_uiState.value.initStatus !is TtsInitStatus.Ready) {
                     val initResult = ttsEngine.initialize()
@@ -273,22 +312,25 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                 val previewFile = File(cacheDir, "preview_${preset.id}_${latest.selectedLanguage.shortLabel.lowercase()}.wav")
                 val sampleText = preset.previewScript(latest.selectedLanguage)
 
-                val synthResult = ttsEngine.synthesizeToWav(
-                    text = sampleText,
+                val synthesized = synthesizeExpressiveMasterWav(
+                    rawScript = sampleText,
                     language = latest.selectedLanguage,
                     preset = preset,
                     voiceName = latest.selectedVoiceName,
-                    pitch = preset.defaultPitch,
-                    rate = preset.defaultRate,
+                    basePitch = preset.defaultPitch,
+                    baseRate = preset.defaultRate,
                     outputFile = previewFile,
+                    cacheDir = cacheDir,
+                    tempTracker = tempChunks,
+                    onProgress = { _, _ -> },
                 )
-                val verifiedFile = synthResult.getOrThrow()
-                if (!verifiedFile.exists() || verifiedFile.length() <= 44L) {
+
+                if (!synthesized.exists() || synthesized.length() <= 44L) {
                     error("Preview audio was empty. Check language voice data and retry.")
                 }
 
                 _uiState.update { it.copy(isPreviewLoading = false) }
-                playPreviewFile(verifiedFile, preset)
+                playPreviewFile(synthesized, preset)
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(previewingPreset = null, isPreviewLoading = false) }
                 throw e
@@ -301,6 +343,8 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = e.localizedMessage ?: "Voice preview failed. Check TTS settings and retry.",
                     )
                 }
+            } finally {
+                tempChunks.forEach { runCatching { it.delete() } }
             }
         }
     }
@@ -310,12 +354,8 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
-                setOnPreparedListener { player ->
-                    player.start()
-                }
-                setOnCompletionListener {
-                    stopPreviewVoice()
-                }
+                setOnPreparedListener { player -> player.start() }
+                setOnCompletionListener { stopPreviewVoice() }
                 setOnErrorListener { _, what, _ ->
                     stopPreviewVoice()
                     _uiState.update {
@@ -364,6 +404,8 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isGenerating = true,
+                    generationProgress = 0.04f,
+                    generationStatusLabel = "Preparing script…",
                     generatedAudio = null,
                     savedExport = null,
                     exportProgress = 0f,
@@ -372,13 +414,19 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                     isOnline = ConnectivityHelper.isOnline(getApplication()),
                 )
             }
+            val tempChunks = mutableListOf<File>()
             try {
                 if (current.initStatus !is TtsInitStatus.Ready) {
                     val initResult = ttsEngine.initialize()
                     _uiState.update { it.copy(initStatus = initResult) }
                     if (initResult is TtsInitStatus.Error) {
                         _uiState.update {
-                            it.copy(isGenerating = false, errorMessage = initResult.message)
+                            it.copy(
+                                isGenerating = false,
+                                generationProgress = 0f,
+                                generationStatusLabel = "",
+                                errorMessage = initResult.message,
+                            )
                         }
                         return@launch
                     }
@@ -390,24 +438,31 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                 val fileName = "bunty_${latest.selectedPreset.id}_${latest.selectedLanguage.shortLabel.lowercase()}_${FileExportManager.timestampSlug()}.wav"
                 val outputFile = File(cacheDir, fileName)
 
-                val result = ttsEngine.synthesizeToWav(
-                    text = cleanText,
+                val chunks = SpeechScriptProcessor.buildExpressiveChunks(cleanText, latest.selectedPreset)
+                if (chunks.isEmpty()) {
+                    error(EMPTY_TEXT_ERROR)
+                }
+
+                val masteredFile = synthesizeExpressiveMasterWav(
+                    rawScript = cleanText,
                     language = latest.selectedLanguage,
                     preset = latest.selectedPreset,
                     voiceName = latest.selectedVoiceName,
-                    pitch = latest.pitch,
-                    rate = latest.speechRate,
+                    basePitch = latest.pitch,
+                    baseRate = latest.speechRate,
                     outputFile = outputFile,
+                    cacheDir = cacheDir,
+                    tempTracker = tempChunks,
+                    onProgress = { pct, label ->
+                        _uiState.update {
+                            it.copy(generationProgress = pct, generationStatusLabel = label)
+                        }
+                    },
                 )
 
-                val verifiedFile = result.getOrThrow()
-                if (!verifiedFile.exists() || verifiedFile.length() <= 44L) {
-                    error("Audio verification failed: no audio samples were generated.")
-                }
-
                 val (wavInfo, peaks) = withContext(Dispatchers.IO) {
-                    val info = WaveformSampler.parseWavHeader(verifiedFile)
-                    val sampled = WaveformSampler.extractPeaks(verifiedFile, barCount = 46)
+                    val info = WaveformSampler.parseWavHeader(masteredFile)
+                    val sampled = WaveformSampler.extractPeaks(masteredFile, barCount = 46)
                     info to sampled
                 }
 
@@ -415,14 +470,21 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                     error("Generated audio file was invalid. Please check installed voice data and retry.")
                 }
 
+                val voiceLabel = latest.availableVoices
+                    .firstOrNull { it.name == latest.selectedVoiceName }
+                    ?.displayLabel
+                    ?: "${latest.selectedPreset.title} (Locked)"
+
                 val generated = GeneratedAudio(
-                    filePath = verifiedFile.absolutePath,
-                    fileName = verifiedFile.name,
+                    filePath = masteredFile.absolutePath,
+                    fileName = masteredFile.name,
                     durationMs = wavInfo.durationMs,
-                    sizeBytes = verifiedFile.length(),
+                    sizeBytes = masteredFile.length(),
                     sampleRate = wavInfo.sampleRate,
                     language = latest.selectedLanguage,
                     preset = latest.selectedPreset,
+                    lockedVoiceLabel = voiceLabel,
+                    chunkCount = chunks.size,
                     waveformPeaks = peaks,
                     previewText = cleanText.take(120),
                 )
@@ -430,26 +492,91 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
+                        generationProgress = 1f,
+                        generationStatusLabel = "",
                         generatedAudio = generated,
                         playbackDurationMs = generated.durationMs,
                         playbackPositionMs = 0L,
-                        infoMessage = "${generated.preset.title} ready! Play preview or tap Download MP3.",
+                        infoMessage = "${generated.preset.title} ready (${chunks.size} ${if (chunks.size == 1) "part" else "parts"} mastered)! Play or tap DOWNLOAD MP3.",
                     )
                 }
             } catch (e: CancellationException) {
-                _uiState.update { it.copy(isGenerating = false) }
+                _uiState.update {
+                    it.copy(isGenerating = false, generationProgress = 0f, generationStatusLabel = "")
+                }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "TTS generation error", e)
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
+                        generationProgress = 0f,
+                        generationStatusLabel = "",
                         generatedAudio = null,
                         errorMessage = e.localizedMessage
                             ?: "Could not generate voice. Please check TTS voice data and retry.",
                     )
                 }
+            } finally {
+                tempChunks.forEach { runCatching { it.delete() } }
             }
+        }
+    }
+
+    /**
+     * Synthesizes a short or long script chunk-by-chunk with the EXACT SAME locked voice
+     * identity, applies subtle expressive modulation & natural breathing pauses, and
+     * masters the output into a single smooth PCM16 WAV file.
+     */
+    private suspend fun synthesizeExpressiveMasterWav(
+        rawScript: String,
+        language: SpeechLanguage,
+        preset: VoicePreset,
+        voiceName: String?,
+        basePitch: Float,
+        baseRate: Float,
+        outputFile: File,
+        cacheDir: File,
+        tempTracker: MutableList<File>,
+        onProgress: (Float, String) -> Unit,
+    ): File {
+        val chunks = SpeechScriptProcessor.buildExpressiveChunks(rawScript, preset)
+        if (chunks.isEmpty()) error(EMPTY_TEXT_ERROR)
+
+        val parts = mutableListOf<WavChunkPart>()
+        chunks.forEachIndexed { idx, chunk ->
+            val label = if (chunks.size > 1) {
+                "Synthesizing part ${idx + 1} of ${chunks.size}…"
+            } else {
+                "Generating ${preset.title}…"
+            }
+            onProgress(0.08f + (idx.toFloat() / chunks.size.toFloat()) * 0.72f, label)
+
+            val chunkFile = File(cacheDir, "chunk_${System.nanoTime()}_$idx.wav")
+            tempTracker.add(chunkFile)
+
+            val pitch = (basePitch + chunk.pitchOffset).coerceIn(0.65f, 1.65f)
+            val rate = (baseRate + chunk.rateOffset).coerceIn(0.60f, 1.60f)
+
+            val result = ttsEngine.synthesizeToWav(
+                text = chunk.text,
+                language = language,
+                preset = preset,
+                voiceName = voiceName,
+                pitch = pitch,
+                rate = rate,
+                outputFile = chunkFile,
+            )
+            val verifiedChunk = result.getOrThrow()
+            if (!verifiedChunk.exists() || verifiedChunk.length() <= 44L) {
+                error("Audio segment ${idx + 1} was empty. Check voice pack installation and retry.")
+            }
+            parts.add(WavChunkPart(file = verifiedChunk, pauseAfterMs = chunk.pauseAfterMs))
+        }
+
+        onProgress(0.88f, "Mastering smooth audio & pauses…")
+        return withContext(Dispatchers.IO) {
+            WavStitcher.stitchAndMaster(parts, outputFile).getOrThrow()
         }
     }
 
@@ -693,7 +820,7 @@ class TtsViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val TAG = "TtsViewModel"
-        const val MAX_CHAR_COUNT = 2500
+        const val MAX_CHAR_COUNT = 10_000
         const val EMPTY_TEXT_ERROR = "Please enter or paste some text before generating voice."
     }
 }
